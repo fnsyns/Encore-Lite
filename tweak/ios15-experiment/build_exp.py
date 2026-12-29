@@ -7,7 +7,7 @@ command line tools and ldid:
 
     python3 tweak/ios15-experiment/build_exp.py
 
-Output: build/ios15-exp/dev.fnsyns.encore-lite-ios15-exp_0.1.0_iphoneos-arm64.deb
+Output: build/ios15-exp/dev.fnsyns.encore-lite-ios15-exp_0.2.0_iphoneos-arm64.deb
 
 Unlike the main package, which compiles with the Catalyst (macabi) target and re-marks the
 result as iOS, this compiles straight against the iPhoneOS SDK: the tweak only needs

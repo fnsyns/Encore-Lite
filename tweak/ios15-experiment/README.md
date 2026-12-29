@@ -13,7 +13,7 @@ Build (Mac or the `Encore iOS 15 Experiment 1` GitHub Actions workflow):
 
     python3 tweak/ios15-experiment/build_exp.py
 
-Produces `build/ios15-exp/dev.fnsyns.encore-lite-ios15-exp_0.1.0_iphoneos-arm64.deb`.
+Produces `build/ios15-exp/dev.fnsyns.encore-lite-ios15-exp_0.2.0_iphoneos-arm64.deb`.
 Install on the phone with Sileo/Filza, try one download, read
 `/private/var/tmp/encore15-exp.log`, then uninstall the package. Kill switch without
 uninstalling: create `/private/var/tmp/encore-installer.off` and restart installd/appstored.

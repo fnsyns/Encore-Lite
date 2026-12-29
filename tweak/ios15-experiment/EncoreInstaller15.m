@@ -77,13 +77,115 @@ static BOOL watchLayoutTest(id version) { return [[version description] isEqual:
 // TODO(experiment): on iOS 16/17 the three selectors below exist with these signatures.
 // Whether iOS 15.4.1's InstalledContentLibrary has all three (and no fourth gate elsewhere,
 // e.g. in installcoordinationd) is exactly what the hook-installation log lines will tell us.
-static BOOL allow(BOOL answer, id bundle, id version, NSError *__autoreleasing *error, const char *where) {
-    if (answer || watchLayoutTest(version) || !enabled() || !thirdParty(bundle)) return answer;
+static NSString *bundleID(id bundle) {
     SEL s = @selector(identifier);
-    expLog(@"allow override in %s: bundle=%@ version=%@", where,
-           [bundle respondsToSelector:s] ? ((id (*)(id, SEL))objc_msgSend)(bundle, s) : @"?", version);
+    id value = [bundle respondsToSelector:s] ? ((id (*)(id, SEL))objc_msgSend)(bundle, s) : nil;
+    return [value isKindOfClass:NSString.class] ? value : @"?";
+}
+
+// v0.2: log the original NSError before clearing it. In the 0.1.1 device run every version
+// check was overridden yet installation still failed, and the log could not say which later
+// gate refused, or with what error. Now every "no" we flip (and every "no" we leave) is
+// recorded with domain/code/description.
+static void logError(const char *where, id bundle, NSError *error) {
+    if (!error) { expLog(@"%s: bundle=%@ refused without NSError", where, bundleID(bundle)); return; }
+    expLog(@"%s: bundle=%@ error %@ %ld: %@", where, bundleID(bundle), error.domain, (long)error.code,
+           error.localizedDescription);
+    for (NSString *key in error.userInfo) {
+        id value = error.userInfo[key];
+        if ([value isKindOfClass:NSString.class] || [value isKindOfClass:NSNumber.class])
+            expLog(@"%s:   userInfo %@ = %@", where, key, value);
+        else if ([value isKindOfClass:NSError.class])
+            expLog(@"%s:   userInfo %@ = %@ %ld: %@", where, key, ((NSError *)value).domain,
+                   (long)((NSError *)value).code, ((NSError *)value).localizedDescription);
+    }
+}
+
+static BOOL allow(BOOL answer, id bundle, id version, NSError *__autoreleasing *error, const char *where) {
+    if (answer) return answer;
+    if (error && *error) logError(where, bundle, *error);
+    if (watchLayoutTest(version) || !enabled() || !thirdParty(bundle)) {
+        expLog(@"allow: NOT overriding %s for bundle=%@", where, bundleID(bundle));
+        return answer;
+    }
+    expLog(@"allow override in %s: bundle=%@ version=%@", where, bundleID(bundle), version);
     if (error) *error = nil;
     return YES;
+}
+
+// v0.2 diagnostics + wider net. The 0.1.1 run proved delivery and the MIBundle version checks
+// pass on 15.4.1, but MIExtensionKitBundle does not exist there (it is the iOS 16+
+// ExtensionKit-era class; on iOS 15 app extensions are PluginKit, MIPluginKitPluginBundle),
+// and installation still failed after the version checks. So: try every candidate class name,
+// hook the other applicability/metadata gates that older installd-bypass tweaks (LowerInstall
+// lineage) needed, enumerate the installer classes' validate/install methods into the log, and
+// generically hook BOOL+error methods whose names match the gates we care about. Every hook
+// still only flips "no" to "yes" for third-party bundles via allow(), and logs the error first.
+
+static BOOL nameMatchesGate(NSString *name) {
+    for (NSString *word in @[@"validate", @"isApplicable", @"isMinimum", @"thinning", @"DeviceFamily",
+                             @"WatchKit", @"hasNoConflicts", @"isCompatible"])
+        if ([name containsString:word]) return YES;
+    return NO;
+}
+
+// Hook one BOOL method whose last argument is NSError** (0-3 arguments before it), if its type
+// encoding really has that shape. Returns YES when hooked.
+static BOOL hookGate(Class cls, Method m) {
+    SEL s = method_getName(m);
+    const char *types = method_getTypeEncoding(m);
+    unsigned args = method_getNumberOfArguments(m);   // includes self and _cmd
+    if (!types || (types[0] != 'B' && types[0] != 'c') || args < 3 || args > 6) return NO;
+    char last[64] = {0};
+    method_getArgumentType(m, args - 1, last, sizeof(last));
+    if (strcmp(last, "^@")) return NO;
+    const char *where = sel_getName(s);
+    __block IMP old = NULL;
+    id block = nil;
+    typedef NSError *__autoreleasing *Error;
+    switch (args - 2) {   // arguments after self/_cmd; the last one is the error
+        case 1: block = ^BOOL(id self, Error error) {
+            return allow(((BOOL (*)(id, SEL, Error))old)(self, s, error), self, nil, error, where); }; break;
+        case 2: block = ^BOOL(id self, id a, Error error) {
+            return allow(((BOOL (*)(id, SEL, id, Error))old)(self, s, a, error), self, nil, error, where); }; break;
+        case 3: block = ^BOOL(id self, id a, id b, Error error) {
+            return allow(((BOOL (*)(id, SEL, id, id, Error))old)(self, s, a, b, error), self, nil, error, where); }; break;
+        default: block = ^BOOL(id self, id a, id b, id c, Error error) {
+            return allow(((BOOL (*)(id, SEL, id, id, id, Error))old)(self, s, a, b, c, error), self, nil, error, where); }; break;
+    }
+    old = method_setImplementation(m, imp_implementationWithBlock(block));
+    expLog(@"hook %s.%s: installed (generic gate)", class_getName(cls), where);
+    return old != NULL;
+}
+
+// Log every method of a class whose name mentions validation/installation, and hook the ones
+// that look like gates. Only methods defined in the class itself, so inherited ones are hooked
+// once, on the class that defines them.
+static void scanClass(const char *name) {
+    Class cls = objc_getClass(name);
+    if (!cls) { expLog(@"class %s: NOT FOUND", name); return; }
+    unsigned count = 0;
+    Method *methods = class_copyMethodList(cls, &count);
+    NSMutableArray *interesting = [NSMutableArray array];
+    for (unsigned i = 0; i < count; i++) {
+        NSString *sel = NSStringFromSelector(method_getName(methods[i]));
+        if ([sel containsString:@"alidate"] || [sel containsString:@"erify"] ||
+            [sel containsString:@"pplicable"] || [sel containsString:@"nstall"] ||
+            [sel containsString:@"onflict"] || [sel containsString:@"hinning"] ||
+            [sel containsString:@"atchKit"] || [sel containsString:@"inimum"])
+            [interesting addObject:sel];
+    }
+    expLog(@"class %s: %u methods, interesting: %@", name, count,
+           interesting.count ? [interesting componentsJoinedByString:@", "] : @"(none)");
+    for (unsigned i = 0; i < count; i++) {
+        NSString *sel = NSStringFromSelector(method_getName(methods[i]));
+        // Already hooked explicitly above (with the version argument logged); do not wrap twice.
+        if ([sel isEqual:@"isApplicableToOSVersion:error:"] ||
+            [sel isEqual:@"isMinimumOSVersion:applicableToOSVersion:error:"] ||
+            [sel isEqual:@"_isMinimumOSVersion:applicableToOSVersion:requiredOS:error:"]) continue;
+        if (nameMatchesGate(sel)) hookGate(cls, methods[i]);
+    }
+    free(methods);
 }
 
 static void hookInstaller(void) {
@@ -113,19 +215,21 @@ static void hookInstaller(void) {
                          self, os, error, "_isMinimumOSVersion:applicableToOSVersion:requiredOS:");
         });
     }
-    {   // Extension points that iOS 15 does not know (e.g. newer widget/App Intents extensions
-        // inside an iOS 18 app). Without this, metadata validation can reject the whole bundle.
-        // TODO(experiment): class/selector presence on 15.4.1 unverified; log line will say.
-        SEL s = sel_registerName("validateBundleMetadataWithError:");
-        __block IMP old = NULL;
-        old = hook(objc_getClass("MIExtensionKitBundle"), sel_getName(s), ^BOOL(id self, Error error) {
-            return allow(((BOOL (*)(id, SEL, Error))old)(self, s, error), self, nil, error, "validateBundleMetadataWithError:");
-        });
-    }
-    // TODO(experiment): the iOS 16/17 installer also overrides
-    // hasNoConflictsWithOtherInstalledEntitiesForSigningInfo:[forPersona:]error: for one narrow
-    // case (error 81, a data folder left behind by an extension). Left out here; if install
-    // fails with MIInstallerErrorDomain code 81, add it back.
+    // v0.2: scan every candidate installer class. This covers, among others:
+    //  - MIPluginKitPluginBundle.validateBundleMetadataWithError: (the iOS 15 name for what
+    //    iOS 16+ calls MIExtensionKitBundle; 0.1.1 proved the latter is absent on 15.4.1)
+    //  - MIBundle.isApplicableToCurrentOSVersionWithError: / validateAppMetadataWithError: /
+    //    validatePluginMetadataWithError: / thinningMatchesCurrentDeviceWithError: etc.
+    //  - MIExecutableBundle.hasOnlyAllowedWatchKitAppInfoPlistKeysForWatchKitVersion:error:
+    //    and hasNoConflictsWithOtherInstalledEntitiesForSigningInfo:error: (error 81 case;
+    //    flipped here for third-party bundles and logged, unlike upstream's narrower rule --
+    //    acceptable for a one-shot experiment, revisit before any real port)
+    //  - MIInstallableBundle / MIInstaller validate/install methods (enumerated into the log
+    //    even when their shape is not hooked, so the final refusal is identifiable)
+    const char *candidates[] = {"MIBundle", "MIExecutableBundle", "MIInstallableBundle",
+                                "MIPluginKitPluginBundle", "MIExtensionKitBundle",
+                                "MIExtensionBundle", "MIInstaller", "MIDaemonConfiguration", NULL};
+    for (int i = 0; candidates[i]; i++) scanClass(candidates[i]);
 }
 
 // ------------------------------------------------------------------------------------------------- downloading
