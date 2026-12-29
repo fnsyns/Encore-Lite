@@ -1,0 +1,48 @@
+# Prototype step 1: verify iOS 15 compile routes (macabi15 / real
+# iPhoneOS SDK ios15 / macosx12) and build EncoreApps15.dylib with the
+# upstream Observation shim. Manual trigger only. No secrets, no dyld
+# cache, no app binaries.
+name: Encore iOS 15 Prototype
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-step1:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel, macos-26-intel, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          python3 --version
+
+      - name: Install ldid
+        run: brew install ldid
+
+      - name: Build step1
+        run: python3 tweak/ios15-prototype/build_step1.py
+
+      - name: Show report
+        if: always()
+        run: cat build/ios15-prototype/step1-report.txt || true
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: encore-ios15-prototype-step1-${{ matrix.os }}
+          path: |
+            build/ios15-prototype/*.deb
+            build/ios15-prototype/step1-report.txt
+          if-no-files-found: warn

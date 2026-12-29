@@ -1,0 +1,6 @@
+#!@ROOT@/bin/sh
+PATH="@ROOT@/usr/bin:@ROOT@/bin:$PATH"
+[ "$1" = configure ] || [ "$1" = triggered ] || exit 0
+@ROOT@/usr/libexec/encore15/selftest || true
+echo "Self-test log: /private/var/tmp/encore15-proto.log"
+exit 0
