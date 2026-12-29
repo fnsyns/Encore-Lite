@@ -1,0 +1,7 @@
+#!@ROOT@/bin/sh
+# Stop a still-running probe/helper before removal. Logs are left behind on
+# purpose (experiment data); the decrypted copy is deleted in postrm.
+PATH="@ROOT@/usr/bin:@ROOT@/bin:@ROOT@/usr/sbin:@ROOT@/sbin:$PATH"
+[ "$1" = remove ] || [ "$1" = upgrade ] || exit 0
+killall probe decrypt 2>/dev/null
+exit 0

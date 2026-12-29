@@ -1,0 +1,7 @@
+#!@ROOT@/bin/sh
+# Delete the decrypted app copy: it must not linger or be shared. The two
+# text logs stay so the tester can still send them after uninstalling.
+PATH="@ROOT@/usr/bin:@ROOT@/bin:@ROOT@/usr/sbin:@ROOT@/sbin:$PATH"
+[ "$1" = remove ] || [ "$1" = purge ] || exit 0
+rm -rf /private/var/tmp/encore15-work /private/var/tmp/encore15-exp2.lock
+exit 0

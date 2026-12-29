@@ -1,0 +1,13 @@
+#!@ROOT@/bin/sh
+# Run the probe once, detached: decryption can take minutes and may briefly
+# launch the target app, so it must not block Sileo's install queue. The
+# probe writes /private/var/tmp/encore15-exp2.log and
+# /private/var/tmp/encore15-symbols.txt; a lock file prevents double runs.
+PATH="@ROOT@/usr/bin:@ROOT@/bin:@ROOT@/usr/sbin:@ROOT@/sbin:$PATH"
+[ "$1" = configure ] || [ "$1" = triggered ] || exit 0
+rm -f /private/var/tmp/encore15-exp2.lock
+nohup @ROOT@/usr/libexec/encore15/probe >/dev/null 2>&1 &
+echo "Encore experiment 2+3 probe started in background."
+echo "Wait a few minutes, then send /private/var/tmp/encore15-exp2.log"
+echo "and /private/var/tmp/encore15-symbols.txt back as text files."
+exit 0

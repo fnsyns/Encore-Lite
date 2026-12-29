@@ -1,0 +1,47 @@
+# Experiment 2+3: build the iOS 15 decrypt/symbol probe .deb on a macOS runner
+# and upload it as an artifact. Manual trigger only; nothing runs on push.
+# No secrets, no dyld cache, no app binaries: the decrypt helper is built
+# from the vendored MIT source already in this repository
+# (third_party/ipadecrypt-helper), retargeted to iOS 15.
+name: Encore iOS 15 Experiment 2
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-deb:
+    # Same 5-pool matrix as experiment 1: macOS runner queues cancel single
+    # jobs after ~15 minutes, so race several pools and take any artifact.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel, macos-26-intel, xcode-27]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          python3 --version
+
+      - name: Install ldid
+        run: brew install ldid
+
+      - name: Build experiment .deb
+        run: python3 tweak/ios15-experiment2/build_exp2.py
+
+      - name: List artifact
+        run: ls -la build/ios15-exp2/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encore-ios15-exp2-deb-${{ matrix.os }}
+          path: build/ios15-exp2/*.deb
+          if-no-files-found: error

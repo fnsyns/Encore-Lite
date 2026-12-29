@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- probe runs as root from postinst; these remove sandbox/container
+         scoping so it can read installed bundles under
+         /var/containers/Bundle/Application, write /private/var/tmp, and
+         dlopen system frameworks for the symbol classification. Same set
+         the decrypt helper carries (third_party/ipadecrypt-helper). -->
+    <key>platform-application</key>
+    <true/>
+    <key>com.apple.private.security.no-sandbox</key>
+    <true/>
+    <key>com.apple.private.security.no-container</key>
+    <true/>
+    <key>com.apple.security.cs.disable-library-validation</key>
+    <true/>
+</dict>
+</plist>
