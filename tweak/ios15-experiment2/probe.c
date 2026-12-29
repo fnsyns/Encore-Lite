@@ -11,7 +11,15 @@
 //   5. parses each decrypted Mach-O's chained-fixup imports (logic ported from
 //      scripts/macho.py parse_imports) and classifies every imported symbol
 //      against THIS device: dlopen the named library, dlsym the symbol.
-//      present / missing-symbol / missing-library / internal (own framework).
+//      v2 (0.2.0) also checks the Swift overlay and every other loaded
+//      library, like upstream diagnostics/ios-imports.c: newer SDKs record
+//      overlay symbols under the framework's name, but on iOS 15 they live
+//      in /usr/lib/swift/libswift<Framework>.dylib, so v1 reported ~1.3-1.6k
+//      false "missing" symbols. Statuses: present / present-overlay /
+//      present-elsewhere / present-flat / missing-symbol / missing-library /
+//      missing-flat / internal (own framework). The TSV gains a provider
+//      column naming the library that actually exports the symbol, which is
+//      what a rewrite pass needs to repoint the import ordinal.
 //
 // Outputs are text only, meant to be sent back by the tester:
 //   /private/var/tmp/encore15-exp2.log      summary + helper log
@@ -284,9 +292,11 @@ static void inventory_cb(const char *path, const char *rel, void *ctx) {
 struct lib_entry {
     char *path;
     void *handle;
+    char *overlay_path;   // /usr/lib/swift/libswift<Name>.dylib, if applicable
+    void *overlay;
     int tried;
     char *error;      // first line of dlerror, when dlopen failed
-    long present, missing_sym, total;
+    long present, overlay_hits, elsewhere_hits, missing_sym, total;
     struct lib_entry *next;
 };
 static struct lib_entry *g_libs;
@@ -306,33 +316,111 @@ static int is_internal_lib(const char *path) {
            strncmp(path, "/var/", 5) == 0;
 }
 
-// present=1, missing-symbol=0, missing-library=-1
-static int classify(struct lib_entry *e, const char *symbol) {
-    if (!e->tried) {
-        e->tried = 1;
-        dlerror();
-        // RTLD_LAZY: do not resolve the library's own imports eagerly; some
-        // system frameworks reference symbols only newer systems provide and
-        // would fail a full bind even though the library itself exists here.
-        e->handle = dlopen(e->path, RTLD_LAZY | RTLD_LOCAL);
-        if (!e->handle) {
-            const char *err = dlerror();
-            e->error = strdup(err ? err : "dlopen failed");
-            char *nl = strchr(e->error, '\n');
-            if (nl) *nl = 0;
-        }
+// The Swift overlay for a framework path, mirroring ios-imports.c:
+// /System/Library/Frameworks/Foundation.framework/Foundation ->
+// /usr/lib/swift/libswiftFoundation.dylib. NULL when not a framework.
+static char *overlay_for(const char *path) {
+    if (strncmp(path, "/System/", 8) != 0) return NULL;
+    const char *leaf = strrchr(path, '/');
+    if (!leaf || !leaf[1]) return NULL;
+    char buf[MAX_PATH];
+    snprintf(buf, sizeof(buf), "/usr/lib/swift/libswift%s.dylib", leaf + 1);
+    if (strcmp(buf, path) == 0) return NULL;
+    return strdup(buf);
+}
+
+static void lib_open(struct lib_entry *e) {
+    if (e->tried) return;
+    e->tried = 1;
+    dlerror();
+    // RTLD_LAZY: do not resolve the library's own imports eagerly; some
+    // system frameworks reference symbols only newer systems provide and
+    // would fail a full bind even though the library itself exists here.
+    e->handle = dlopen(e->path, RTLD_LAZY | RTLD_LOCAL);
+    if (!e->handle) {
+        const char *err = dlerror();
+        e->error = strdup(err ? err : "dlopen failed");
+        char *nl = strchr(e->error, '\n');
+        if (nl) *nl = 0;
     }
-    if (!e->handle) return -1;
-    // Mach-O import names carry a leading underscore that dlsym does not want.
+    e->overlay_path = overlay_for(e->path);
+    if (e->overlay_path)
+        e->overlay = dlopen(e->overlay_path, RTLD_LAZY | RTLD_LOCAL);
+}
+
+// Mach-O import names carry a leading underscore that dlsym does not want.
+static int sym_in(void *handle, const char *symbol) {
+    if (!handle) return 0;
     const char *name = symbol[0] == '_' ? symbol + 1 : symbol;
     dlerror();
-    if (dlsym(e->handle, name)) return 1;
-    if (dlsym(e->handle, symbol)) return 1;
+    if (dlsym(handle, name)) return 1;
+    if (dlsym(handle, symbol)) return 1;
+    return 0;
+}
+
+// present=1, present-overlay=2, present-elsewhere=3,
+// missing-symbol=0, missing-library=-1. *provider names the exporting
+// library when it is not the named one (overlay / elsewhere), else NULL.
+static int classify(struct lib_entry *e, const char *symbol,
+                    const char **provider) {
+    *provider = NULL;
+    lib_open(e);
+    if (!e->handle) {
+        // Library itself absent: still check the overlay -- a split overlay
+        // may exist even when the framework does not (and vice versa).
+        if (sym_in(e->overlay, symbol)) {
+            *provider = e->overlay_path;
+            return 2;
+        }
+        return -1;
+    }
+    if (sym_in(e->handle, symbol)) return 1;
+    if (sym_in(e->overlay, symbol)) {
+        *provider = e->overlay_path;
+        return 2;
+    }
+    // Last resort, like rewrite_app.py's ios16_provider_ordinal: some other
+    // library already opened for this inventory exports it. A rewrite pass
+    // can repoint the ordinal there; no shim needed. Note dlsym(handle)
+    // also searches that image's dependencies, so the provider is
+    // approximate -- existence is the signal that matters.
+    for (struct lib_entry *o = g_libs; o; o = o->next) {
+        if (o == e || !o->tried) continue;
+        if (sym_in(o->handle, symbol)) { *provider = o->path; return 3; }
+        if (sym_in(o->overlay, symbol)) { *provider = o->overlay_path; return 3; }
+    }
+    return 0;
+}
+
+// Flat-lookup imports (special ordinal: 0, or 0xF0..0xFF / 0xFFF0.. in
+// chained fixups) bind against whatever is loaded at runtime, typically
+// libc++/libSystem. v1 fed "(unknown ordinal)" to dlopen and reported all
+// of them missing. Preload the usual providers, then RTLD_DEFAULT.
+static int classify_flat(const char *symbol, const char **provider) {
+    static const char *paths[] = {
+        "/usr/lib/libSystem.B.dylib", "/usr/lib/libc++.1.dylib",
+        "/usr/lib/libobjc.A.dylib", "/usr/lib/swift/libswiftCore.dylib",
+        "/System/Library/Frameworks/Foundation.framework/Foundation",
+        "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation",
+    };
+    static void *handles[sizeof(paths) / sizeof(*paths)];
+    static int tried;
+    if (!tried) {
+        tried = 1;
+        for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); i++)
+            handles[i] = dlopen(paths[i], RTLD_LAZY | RTLD_GLOBAL);
+    }
+    *provider = NULL;
+    for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); i++) {
+        if (sym_in(handles[i], symbol)) { *provider = paths[i]; return 1; }
+    }
+    if (sym_in(RTLD_DEFAULT, symbol)) { *provider = "(loaded)"; return 1; }
     return 0;
 }
 
 struct sym_stats {
-    long total, present, missing_sym, missing_lib, internal, weak_missing;
+    long total, present, overlay, elsewhere, flat_present, flat_missing;
+    long missing_sym, missing_lib, internal, weak_missing;
     int machos_done, machos_skipped_encrypted;
 };
 
@@ -394,6 +482,10 @@ static void symbols_for(const char *path, const char *rel, FILE *sym_out,
     uint32_t imports_format = rd32(m + fix_off + 20);
     const uint8_t *imp_base = m + fix_off + imports_off;
     const uint8_t *sym_base = m + fix_off + symbols_off;
+    // Pre-open every linked library so classify()'s elsewhere search does
+    // not depend on import order within this Mach-O.
+    for (int i = 0; i < n_libs; i++)
+        if (!is_internal_lib(ord_libs[i])) lib_open(lib_for(ord_libs[i]));
     long m_total = 0, m_missing = 0;
     for (uint32_t i = 0; i < imports_count; i++) {
         uint32_t libord, weak, nameoff;
@@ -417,19 +509,40 @@ static void symbols_for(const char *path, const char *rel, FILE *sym_out,
         }
         if ((size_t)(sym_base - m) + nameoff >= mlen) continue;
         const char *name = (const char *)(sym_base + nameoff);
-        const char *lib = (libord >= 1 && libord <= (uint32_t)n_libs)
+        // Special ordinals (flat lookup / self) are encoded at the top of
+        // the field: 0xF0..0xFF in formats 1/2, 0xFFF0.. in format 3.
+        int flat = libord == 0 ||
+                   (imports_format == 3 ? libord >= 0xfff0 : libord >= 0xf0);
+        const char *lib = flat ? "(flat)"
+                          : (libord >= 1 && libord <= (uint32_t)n_libs)
                               ? ord_libs[libord - 1] : "(unknown ordinal)";
         const char *status;
+        const char *provider = NULL;
         st->total++; m_total++;
-        if (is_internal_lib(lib)) {
+        if (flat) {
+            if (classify_flat(name, &provider)) {
+                status = "present-flat";
+                st->flat_present++;
+            } else {
+                status = "missing-flat";
+                st->flat_missing++; m_missing++;
+                if (weak) st->weak_missing++;
+            }
+        } else if (is_internal_lib(lib)) {
             status = "internal";
             st->internal++;
         } else {
             struct lib_entry *e = lib_for(lib);
             e->total++;
-            int r = classify(e, name);
+            int r = classify(e, name, &provider);
             if (r == 1) { status = "present"; st->present++; e->present++; }
-            else if (r == 0) {
+            else if (r == 2) {
+                status = "present-overlay";
+                st->overlay++; e->overlay_hits++;
+            } else if (r == 3) {
+                status = "present-elsewhere";
+                st->elsewhere++; e->elsewhere_hits++;
+            } else if (r == 0) {
                 status = "missing-symbol";
                 st->missing_sym++; e->missing_sym++; m_missing++;
                 if (weak) st->weak_missing++;
@@ -439,7 +552,8 @@ static void symbols_for(const char *path, const char *rel, FILE *sym_out,
                 if (weak) st->weak_missing++;
             }
         }
-        fprintf(sym_out, "%s\t%s\t%s\t%u\t%s\n", rel, lib, name, weak, status);
+        fprintf(sym_out, "%s\t%s\t%s\t%u\t%s\t%s\n", rel, lib, name, weak,
+                status, provider ? provider : "");
     }
     say("symbols: %s imports=%ld missing=%ld", rel, m_total, m_missing);
     st->machos_done++;
@@ -531,27 +645,36 @@ int main(int argc, char **argv) {
         unlink(LOCK_PATH);
         return 1;
     }
-    fprintf(sym_out, "# macho\tlibrary\tsymbol\tweak\tstatus\n");
+    fprintf(sym_out, "# macho\tlibrary\tsymbol\tweak\tstatus\tprovider\n");
     struct sym_stats stats = {0};
     struct sym_ctx ctx = {sym_out, &stats};
     walk(copy_dir, "", symbols_cb, &ctx);
     fclose(sym_out);
 
     say("=== symbol summary (this device as baseline) ===");
-    say("imports total=%ld present=%ld missing-symbol=%ld missing-library=%ld "
-        "internal=%ld weak-missing=%ld",
-        stats.total, stats.present, stats.missing_sym, stats.missing_lib,
-        stats.internal, stats.weak_missing);
+    say("imports total=%ld present=%ld present-overlay=%ld "
+        "present-elsewhere=%ld present-flat=%ld missing-symbol=%ld "
+        "missing-library=%ld missing-flat=%ld internal=%ld weak-missing=%ld",
+        stats.total, stats.present, stats.overlay, stats.elsewhere,
+        stats.flat_present, stats.missing_sym, stats.missing_lib,
+        stats.flat_missing, stats.internal, stats.weak_missing);
+    say("real missing (missing-symbol+missing-library+missing-flat)=%ld; "
+        "overlay/elsewhere/flat hits need ordinal repointing, not shims",
+        stats.missing_sym + stats.missing_lib + stats.flat_missing);
     say("machos classified=%d skipped-still-encrypted=%d",
         stats.machos_done, stats.machos_skipped_encrypted);
     for (struct lib_entry *e = g_libs; e; e = e->next) {
         if (e->total == 0) continue;
         if (!e->handle) {
-            say("library MISSING %s imports=%ld dlerror=%s",
-                e->path, e->total, e->error ? e->error : "?");
-        } else if (e->missing_sym > 0) {
-            say("library %s imports=%ld present=%ld missing-symbol=%ld",
-                e->path, e->total, e->present, e->missing_sym);
+            say("library MISSING %s imports=%ld overlay-hits=%ld dlerror=%s",
+                e->path, e->total, e->overlay_hits,
+                e->error ? e->error : "?");
+        } else if (e->missing_sym > 0 || e->overlay_hits > 0 ||
+                   e->elsewhere_hits > 0) {
+            say("library %s imports=%ld present=%ld overlay=%ld elsewhere=%ld "
+                "missing-symbol=%ld",
+                e->path, e->total, e->present, e->overlay_hits,
+                e->elsewhere_hits, e->missing_sym);
         }
     }
     say("RESULT experiment3 symbols: %s (full list in %s)",
