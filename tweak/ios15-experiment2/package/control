@@ -1,6 +1,6 @@
 Package: dev.fnsyns.encore-lite-ios15-exp2
 Name: Encore Lite iOS 15 Experiment 2+3
-Version: 0.2.0
+Version: 0.2.1
 Architecture: iphoneos-arm64
 Section: Tweaks
 Maintainer: fnsyns

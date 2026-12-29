@@ -41,6 +41,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
@@ -70,6 +72,7 @@ static void say(const char *fmt, ...) {
     va_end(ap);
     fputc('\n', g_log);
     fflush(g_log);
+    fsync(fileno(g_log));  // survive jetsam/kill: last line must be on disk
 }
 
 // system() is unavailable in the iOS SDK; run via posix_spawn + shell.
@@ -267,9 +270,19 @@ struct inventory { int machos, encrypted, plain, watch_encrypted; };
 
 static void inventory_cb(const char *path, const char *rel, void *ctx) {
     struct inventory *inv = ctx;
-    size_t len = 0;
-    uint8_t *d = read_file(path, &len);
-    if (!d) return;
+    // Header only: cryptid lives in the load commands. Reading the whole
+    // 95 MB main executable into malloc (v1/v2) risks jetsam on a 4 GB
+    // device, especially right after the decrypt helper's launch storm.
+    struct stat fst;
+    if (stat(path, &fst) != 0) return;
+    size_t len = fst.st_size > (1 << 20) ? (1 << 20) : (size_t)fst.st_size;
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    uint8_t *d = malloc(len + 1);
+    if (!d) { fclose(f); return; }
+    if (len > 0 && fread(d, 1, len, f) != len) { free(d); fclose(f); return; }
+    fclose(f);
+    size_t full_len = (size_t)fst.st_size;
     int cryptid = macho_cryptid(d, len);
     if (cryptid != -2) {
         inv->machos++;
@@ -281,7 +294,7 @@ static void inventory_cb(const char *path, const char *rel, void *ctx) {
         } else {
             inv->plain++;
         }
-        say("macho %s size=%zu cryptid=%d%s", rel, len, cryptid,
+        say("macho %s size=%zu cryptid=%d%s", rel, full_len, cryptid,
             watch ? " (watch)" : "");
     }
     free(d);
@@ -295,6 +308,7 @@ struct lib_entry {
     char *overlay_path;   // /usr/lib/swift/libswift<Name>.dylib, if applicable
     void *overlay;
     int tried;
+    int timed_out;  // dlopen hung/crashed in the fork probe; never retry in-process
     char *error;      // first line of dlerror, when dlopen failed
     long present, overlay_hits, elsewhere_hits, missing_sym, total;
     struct lib_entry *next;
@@ -329,23 +343,70 @@ static char *overlay_for(const char *path) {
     return strdup(buf);
 }
 
+// dlopen can hang forever in a framework initializer (v2 stalled on device
+// with no log line after pre-opening linked libraries). Probe each library
+// in a forked child first with a timeout: if the child hangs or crashes,
+// mark the library missing-timeout and never dlopen it in this process.
+// If the child succeeds, the initializer is known-safe and the real dlopen
+// here should complete. Returns 1 = safe to open, 0 = timed out/crashed.
+static int dlopen_probe(const char *path) {
+    say("dlopen-probe start: %s", path);
+    pid_t pid = fork();
+    if (pid < 0) { say("dlopen-probe fork failed: %s", strerror(errno)); return 1; }
+    if (pid == 0) {
+        // Child: silence inherited log buffering, just try the open.
+        void *h = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
+        _exit(h ? 0 : 2);
+    }
+    for (int waited_ms = 0; waited_ms < 3000; waited_ms += 50) {
+        int status = 0;
+        pid_t r = waitpid(pid, &status, WNOHANG);
+        if (r == pid) {
+            if (WIFEXITED(status)) {
+                say("dlopen-probe done: %s (exit %d)", path, WEXITSTATUS(status));
+                return 1;
+            }
+            say("dlopen-probe CRASHED: %s (signal %d)", path,
+                WIFSIGNALED(status) ? WTERMSIG(status) : -1);
+            return 0;
+        }
+        struct timespec ts = {0, 50 * 1000 * 1000};
+        nanosleep(&ts, NULL);
+    }
+    kill(pid, SIGKILL);
+    int status = 0;
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    say("dlopen-probe TIMEOUT (>3s): %s", path);
+    return 0;
+}
+
+static void *dlopen_guarded(const char *path, int *timed_out) {
+    if (!dlopen_probe(path)) { *timed_out = 1; return NULL; }
+    dlerror();
+    void *h = dlopen(path, RTLD_LAZY | RTLD_LOCAL);
+    say("dlopen %s -> %s", path, h ? "ok" : "failed");
+    return h;
+}
+
 static void lib_open(struct lib_entry *e) {
     if (e->tried) return;
     e->tried = 1;
-    dlerror();
     // RTLD_LAZY: do not resolve the library's own imports eagerly; some
     // system frameworks reference symbols only newer systems provide and
     // would fail a full bind even though the library itself exists here.
-    e->handle = dlopen(e->path, RTLD_LAZY | RTLD_LOCAL);
-    if (!e->handle) {
+    e->handle = dlopen_guarded(e->path, &e->timed_out);
+    if (!e->handle && !e->timed_out) {
         const char *err = dlerror();
         e->error = strdup(err ? err : "dlopen failed");
         char *nl = strchr(e->error, '\n');
         if (nl) *nl = 0;
     }
     e->overlay_path = overlay_for(e->path);
-    if (e->overlay_path)
-        e->overlay = dlopen(e->overlay_path, RTLD_LAZY | RTLD_LOCAL);
+    if (e->overlay_path) {
+        int ov_timeout = 0;
+        e->overlay = dlopen_guarded(e->overlay_path, &ov_timeout);
+        if (ov_timeout) e->timed_out = 1;
+    }
 }
 
 // Mach-O import names carry a leading underscore that dlsym does not want.
@@ -365,6 +426,7 @@ static int classify(struct lib_entry *e, const char *symbol,
                     const char **provider) {
     *provider = NULL;
     lib_open(e);
+    if (!e->handle && e->timed_out && !e->overlay) return -2;
     if (!e->handle) {
         // Library itself absent: still check the overlay -- a split overlay
         // may exist even when the framework does not (and vice versa).
@@ -407,8 +469,10 @@ static int classify_flat(const char *symbol, const char **provider) {
     static int tried;
     if (!tried) {
         tried = 1;
-        for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); i++)
-            handles[i] = dlopen(paths[i], RTLD_LAZY | RTLD_GLOBAL);
+        for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); i++) {
+            int to = 0;
+            handles[i] = dlopen_guarded(paths[i], &to);
+        }
     }
     *provider = NULL;
     for (size_t i = 0; i < sizeof(paths) / sizeof(*paths); i++) {
@@ -420,23 +484,31 @@ static int classify_flat(const char *symbol, const char **provider) {
 
 struct sym_stats {
     long total, present, overlay, elsewhere, flat_present, flat_missing;
-    long missing_sym, missing_lib, internal, weak_missing;
+    long missing_sym, missing_lib, missing_timeout, internal, weak_missing;
     int machos_done, machos_skipped_encrypted;
 };
 
 // Parse one decrypted Mach-O: linked libraries + chained-fixup imports.
 static void symbols_for(const char *path, const char *rel, FILE *sym_out,
                         struct sym_stats *st) {
-    size_t len = 0;
-    uint8_t *d = read_file(path, &len);
-    if (!d) return;
+    say("symbols: start %s", rel);
+    // mmap, not malloc+fread: the main executable is ~95 MB and this runs
+    // while dozens of frameworks get dlopened; keep resident memory low.
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return;
+    struct stat fst;
+    if (fstat(fd, &fst) != 0 || fst.st_size <= 0) { close(fd); return; }
+    size_t len = (size_t)fst.st_size;
+    uint8_t *d = mmap(NULL, len, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (d == MAP_FAILED) { say("symbols: mmap failed %s", rel); return; }
     long base = macho_slice(d, len, NULL, NULL);
-    if (base < 0) { free(d); return; }
+    if (base < 0) { munmap(d, len); return; }
     int cryptid = macho_cryptid(d, len);
     if (cryptid == 1) {
         say("symbols: %s still encrypted, skipped", rel);
         st->machos_skipped_encrypted++;
-        free(d);
+        munmap(d, len);
         return;
     }
     const uint8_t *m = d + base;
@@ -470,7 +542,7 @@ static void symbols_for(const char *path, const char *rel, FILE *sym_out,
     }
     if (!fix_off || fix_off + 28 > mlen) {
         say("symbols: %s has no chained fixups, skipped", rel);
-        free(d);
+        munmap(d, len);
         return;
     }
     // dyld_chained_fixups_header: fixups_version, starts_offset,
@@ -484,8 +556,10 @@ static void symbols_for(const char *path, const char *rel, FILE *sym_out,
     const uint8_t *sym_base = m + fix_off + symbols_off;
     // Pre-open every linked library so classify()'s elsewhere search does
     // not depend on import order within this Mach-O.
+    say("symbols: %s pre-opening %d linked libraries", rel, n_libs);
     for (int i = 0; i < n_libs; i++)
         if (!is_internal_lib(ord_libs[i])) lib_open(lib_for(ord_libs[i]));
+    say("symbols: %s pre-open done, classifying imports", rel);
     long m_total = 0, m_missing = 0;
     for (uint32_t i = 0; i < imports_count; i++) {
         uint32_t libord, weak, nameoff;
@@ -504,7 +578,7 @@ static void symbols_for(const char *path, const char *rel, FILE *sym_out,
             nameoff = (uint32_t)(v >> 32);
         } else {
             say("symbols: %s unknown imports_format %u", rel, imports_format);
-            free(d);
+            munmap(d, len);
             return;
         }
         if ((size_t)(sym_base - m) + nameoff >= mlen) continue;
@@ -546,6 +620,10 @@ static void symbols_for(const char *path, const char *rel, FILE *sym_out,
                 status = "missing-symbol";
                 st->missing_sym++; e->missing_sym++; m_missing++;
                 if (weak) st->weak_missing++;
+            } else if (r == -2) {
+                status = "missing-timeout";
+                st->missing_timeout++; m_missing++;
+                if (weak) st->weak_missing++;
             } else {
                 status = "missing-library";
                 st->missing_lib++; m_missing++;
@@ -555,9 +633,10 @@ static void symbols_for(const char *path, const char *rel, FILE *sym_out,
         fprintf(sym_out, "%s\t%s\t%s\t%u\t%s\t%s\n", rel, lib, name, weak,
                 status, provider ? provider : "");
     }
+    fflush(sym_out);
     say("symbols: %s imports=%ld missing=%ld", rel, m_total, m_missing);
     st->machos_done++;
-    free(d);
+    munmap(d, len);
 }
 
 struct sym_ctx { FILE *out; struct sym_stats *st; };
@@ -654,21 +733,25 @@ int main(int argc, char **argv) {
     say("=== symbol summary (this device as baseline) ===");
     say("imports total=%ld present=%ld present-overlay=%ld "
         "present-elsewhere=%ld present-flat=%ld missing-symbol=%ld "
-        "missing-library=%ld missing-flat=%ld internal=%ld weak-missing=%ld",
+        "missing-library=%ld missing-timeout=%ld missing-flat=%ld "
+        "internal=%ld weak-missing=%ld",
         stats.total, stats.present, stats.overlay, stats.elsewhere,
         stats.flat_present, stats.missing_sym, stats.missing_lib,
-        stats.flat_missing, stats.internal, stats.weak_missing);
-    say("real missing (missing-symbol+missing-library+missing-flat)=%ld; "
-        "overlay/elsewhere/flat hits need ordinal repointing, not shims",
-        stats.missing_sym + stats.missing_lib + stats.flat_missing);
+        stats.missing_timeout, stats.flat_missing, stats.internal,
+        stats.weak_missing);
+    say("real missing (missing-symbol+missing-library+missing-timeout+"
+        "missing-flat)=%ld; overlay/elsewhere/flat hits need ordinal "
+        "repointing, not shims",
+        stats.missing_sym + stats.missing_lib + stats.missing_timeout +
+            stats.flat_missing);
     say("machos classified=%d skipped-still-encrypted=%d",
         stats.machos_done, stats.machos_skipped_encrypted);
     for (struct lib_entry *e = g_libs; e; e = e->next) {
         if (e->total == 0) continue;
         if (!e->handle) {
-            say("library MISSING %s imports=%ld overlay-hits=%ld dlerror=%s",
-                e->path, e->total, e->overlay_hits,
-                e->error ? e->error : "?");
+            say("library %s %s imports=%ld overlay-hits=%ld dlerror=%s",
+                e->timed_out ? "TIMEOUT" : "MISSING", e->path, e->total,
+                e->overlay_hits, e->error ? e->error : "?");
         } else if (e->missing_sym > 0 || e->overlay_hits > 0 ||
                    e->elsewhere_hits > 0) {
             say("library %s imports=%ld present=%ld overlay=%ld elsewhere=%ld "

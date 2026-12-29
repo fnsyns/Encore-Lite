@@ -7,7 +7,7 @@ Xcode's command line tools and ldid:
 
     python3 tweak/ios15-experiment2/build_exp2.py
 
-Output: build/ios15-exp2/dev.fnsyns.encore-lite-ios15-exp2_0.2.0_iphoneos-arm64.deb
+Output: build/ios15-exp2/dev.fnsyns.encore-lite-ios15-exp2_0.2.1_iphoneos-arm64.deb
 
 Contents (all under /var/jb):
   usr/libexec/encore15/decrypt   vendored ipadecrypt helper, rebuilt from

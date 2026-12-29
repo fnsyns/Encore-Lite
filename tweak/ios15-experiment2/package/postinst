@@ -5,6 +5,10 @@
 # /private/var/tmp/encore15-symbols.txt; a lock file prevents double runs.
 PATH="@ROOT@/usr/bin:@ROOT@/bin:@ROOT@/usr/sbin:@ROOT@/sbin:$PATH"
 [ "$1" = configure ] || [ "$1" = triggered ] || exit 0
+# Kill any previous probe still hung (0.2.0 stall) so it cannot write
+# the log/symbols files concurrently with the new run.
+pkill -9 -f 'libexec/encore15/probe' 2>/dev/null || killall -9 probe 2>/dev/null || true
+sleep 1
 rm -f /private/var/tmp/encore15-exp2.lock
 nohup @ROOT@/usr/libexec/encore15/probe >/dev/null 2>&1 &
 echo "Encore experiment 2+3 probe started in background."
