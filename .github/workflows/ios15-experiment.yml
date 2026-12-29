@@ -14,7 +14,11 @@ jobs:
     # Standard Apple Silicon runner; free for public repositories.
     # If this label is unavailable, macos-latest also works -- the build only needs
     # Xcode's iPhoneOS SDK, clang, lipo/strip/otool, python3 and ldid.
-    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, macos-15-intel, macos-26-intel, xcode-27]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -37,6 +41,6 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: encore-ios15-exp-deb
+          name: encore-ios15-exp-deb-${{ matrix.os }}
           path: build/ios15-exp/*.deb
           if-no-files-found: error
