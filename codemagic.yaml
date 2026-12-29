@@ -1,0 +1,29 @@
+# Encore iOS 15 prototype step 1 on Codemagic (manual trigger only).
+# Verifies iOS 15 compile routes and builds EncoreApps15.dylib with the
+# upstream Observation shim. No secrets, no dyld cache, no app binaries.
+# Start builds manually from the Codemagic UI (Start new build) so the
+# free minutes are only spent on purpose.
+workflows:
+  ios15-prototype-step1:
+    name: Encore iOS 15 Prototype Step 1
+    instance_type: mac_mini_m2
+    max_build_duration: 30
+    environment:
+      xcode: latest
+    scripts:
+      - name: Show toolchain
+        script: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          python3 --version
+      - name: Install ldid
+        script: brew install ldid
+      - name: Build step1
+        script: |
+          python3 tweak/ios15-prototype/build_step1.py || true
+          echo "----- step1-report.txt -----"
+          cat build/ios15-prototype/step1-report.txt || true
+    artifacts:
+      - build/ios15-prototype/*.deb
+      - build/ios15-prototype/step1-report.txt
