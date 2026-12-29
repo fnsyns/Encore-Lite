@@ -170,11 +170,23 @@ def main():
     dylib = work / 'EncoreApps15.dylib'
     link_target = 'arm64-apple-ios15.0' if route_used.startswith('B') else 'arm64-apple-macosx12.0'
     link_sdk = ios_sdk if route_used.startswith('B') else mac_sdk
+    # Runtime stubs iOS 15 libswiftCore lacks (observation TLS slot 106,
+    # typed-throws hook, ObservationRegistrar change hooks). Without them
+    # device dlopen fails: symbol not found '__swift_observation_tls_get'.
+    stubs_obj = work / 'runtime_stubs.o'
+    ok = attempt('compile runtime_stubs.c',
+                 ['clang', '-target', link_target, '-isysroot', link_sdk, '-O2',
+                  '-c', HERE / 'runtime_stubs.c', '-o', stubs_obj])
+    assert ok
     attempt('link EncoreApps15.dylib',
             ['clang', '-target', link_target, '-isysroot', link_sdk, '-dynamiclib',
              '-install_name', '/usr/lib/EncoreApps15.dylib',
              '-Wl,-undefined,dynamic_lookup', '-Wl,-not_for_dyld_shared_cache',
-             obs_obj, '-o', dylib])
+             obs_obj, stubs_obj, '-o', dylib])
+    undef = capture('nm', '-u', dylib).splitlines()
+    log(f'undefined symbols: {len(undef)}')
+    for s in undef:
+        log('  undef ' + s)
     rewrite_platform(dylib)
     log(capture('otool', '-L', dylib))
     bv = [l for l in capture('otool', '-l', dylib).splitlines()

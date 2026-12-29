@@ -31,6 +31,8 @@ int main(void) {
         "$s11Observation10ObservableMp",
         "$s11Observation0A9RegistrarVMa",
         "$s11Observation0A9RegistrarVMn",
+        "_swift_observation_tls_get",
+        "_swift_observation_tls_set",
         NULL,
     };
     int missing = 0;
@@ -38,6 +40,16 @@ int main(void) {
         void *p = dlsym(h, syms[i]);
         say(p ? "symbol present %s" : "symbol MISSING %s", syms[i]);
         if (!p) missing++;
+    }
+    void *(*tls_get)(void) = dlsym(h, "_swift_observation_tls_get");
+    void (*tls_set)(void *) = dlsym(h, "_swift_observation_tls_set");
+    if (tls_get && tls_set) {
+        void *old = tls_get();
+        tls_set((void *)0x1234);
+        int ok = tls_get() == (void *)0x1234;
+        tls_set(old);
+        say(ok ? "tls roundtrip ok %s" : "tls roundtrip FAIL %s", "");
+        if (!ok) missing++;
     }
     say(missing ? "RESULT selftest FAIL missing=%s" : "RESULT selftest PASS %s",
         missing ? "see above" : "");
