@@ -24,6 +24,8 @@
 
 #include <dirent.h>
 #include <dlfcn.h>
+#include <spawn.h>
+#include <sys/wait.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
@@ -60,6 +62,22 @@ static void say(const char *fmt, ...) {
     va_end(ap);
     fputc('\n', g_log);
     fflush(g_log);
+}
+
+// system() is unavailable in the iOS SDK; run via posix_spawn + shell.
+// Rootless jailbreaks put sh under /var/jb, so try that first.
+static int run_shell(const char *cmd) {
+    const char *shells[] = {"/var/jb/bin/sh", "/bin/sh"};
+    for (int i = 0; i < 2; i++) {
+        char *argv[] = {(char *)shells[i], "-c", (char *)cmd, NULL};
+        pid_t pid;
+        if (posix_spawn(&pid, shells[i], NULL, NULL, argv, NULL) != 0)
+            continue;
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+        return status;
+    }
+    return -1;
 }
 
 // ---------- small helpers ----------
@@ -474,7 +492,7 @@ int main(int argc, char **argv) {
     // Fresh work dir; the helper copies the app there and decrypts the copy.
     char cmd[MAX_PATH * 3];
     snprintf(cmd, sizeof(cmd), "rm -rf %s", WORK_DIR);
-    if (system(cmd) != 0) say("warning: could not clear %s", WORK_DIR);
+    if (run_shell(cmd) != 0) say("warning: could not clear %s", WORK_DIR);
     mkdirs(WORK_DIR);
 
     // Helper stdout/stderr go to the same log, bracketed by markers. The
@@ -486,7 +504,7 @@ int main(int argc, char **argv) {
     snprintf(cmd, sizeof(cmd),
              "%s -v decrypt --out-dir %s '%s' %s >> %s 2>&1",
              HELPER, bundle_id, app, WORK_DIR, LOG_PATH);
-    int rc = system(cmd);
+    int rc = run_shell(cmd);
     say("decrypt helper exit status: %d", rc);
 
     char copy_dir[MAX_PATH];
