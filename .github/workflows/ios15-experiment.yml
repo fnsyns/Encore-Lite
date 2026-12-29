@@ -1,0 +1,42 @@
+# Experiment 1: build the iOS 15 installer-bypass .deb on a macOS runner and upload it as an
+# artifact. Manual trigger only; nothing runs on push. No secrets, no dyld cache, no app
+# binaries involved -- the tweak is plain Objective-C against Foundation.
+name: Encore iOS 15 Experiment 1
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-deb:
+    # Standard Apple Silicon runner; free for public repositories.
+    # If this label is unavailable, macos-latest also works -- the build only needs
+    # Xcode's iPhoneOS SDK, clang, lipo/strip/otool, python3 and ldid.
+    runs-on: macos-26
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          python3 --version
+
+      - name: Install ldid
+        run: brew install ldid
+
+      - name: Build experiment .deb
+        run: python3 tweak/ios15-experiment/build_exp.py
+
+      - name: List artifact
+        run: ls -la build/ios15-exp/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: encore-ios15-exp-deb
+          path: build/ios15-exp/*.deb
+          if-no-files-found: error

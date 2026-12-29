@@ -1,0 +1,11 @@
+#!@ROOT@/bin/sh
+# Restart the daemons the tweak injects into so ElleKit loads it into fresh
+# processes. launchd respawns them. No SpringBoard restart: nothing here
+# injects into SpringBoard. Killing AppStore just closes the store app.
+PATH="@ROOT@/usr/bin:@ROOT@/bin:@ROOT@/usr/sbin:@ROOT@/sbin:$PATH"
+[ "$1" = configure ] || [ "$1" = triggered ] || exit 0
+rm -f /private/var/tmp/encore-installer.off
+for name in installd appstored AppStore installcoordinationd com.apple.MobileInstallationHelperService; do
+    killall -9 "$name" 2>/dev/null
+done
+exit 0

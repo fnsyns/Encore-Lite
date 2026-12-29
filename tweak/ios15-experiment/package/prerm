@@ -1,0 +1,9 @@
+#!@ROOT@/bin/sh
+# On removal, restart the injected daemons so the hooks are gone from memory,
+# not just from disk. The log file is left behind on purpose (experiment data).
+PATH="@ROOT@/usr/bin:@ROOT@/bin:@ROOT@/usr/sbin:@ROOT@/sbin:$PATH"
+[ "$1" = remove ] || [ "$1" = upgrade ] || exit 0
+for name in installd appstored AppStore installcoordinationd com.apple.MobileInstallationHelperService; do
+    killall -9 "$name" 2>/dev/null
+done
+exit 0

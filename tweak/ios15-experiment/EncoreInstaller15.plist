@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- ElleKit/MobileSubstrate injection filter. Same targets as the iOS 16/17
+     EncoreInstaller.plist, minus TestFlight (not part of experiment 1). -->
+<plist version="1.0">
+<dict>
+  <key>Filter</key>
+  <dict>
+    <key>Bundles</key>
+    <array>
+      <string>com.apple.mobile.installd</string>
+      <string>com.apple.appstored</string>
+      <string>com.apple.AppStore</string>
+      <string>com.apple.installcoordinationd</string>
+      <string>com.apple.MobileInstallationHelperService</string>
+    </array>
+    <key>Executables</key>
+    <array>
+      <string>installd</string>
+      <string>appstored</string>
+      <string>AppStore</string>
+      <string>installcoordinationd</string>
+      <string>com.apple.MobileInstallationHelperService</string>
+    </array>
+  </dict>
+</dict>
+</plist>

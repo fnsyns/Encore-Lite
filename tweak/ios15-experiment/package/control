@@ -1,0 +1,13 @@
+Package: dev.fnsyns.encore-lite-ios15-exp
+Name: Encore Lite iOS 15 Experiment 1
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Section: Tweaks
+Maintainer: fnsyns
+Depends: firmware (>= 15.0), firmware (<< 16.0), ellekit (>= 1.2), ai.akemi.appsyncunified | xyz.cypwn.appsyncunified | net.angelxwind.appsyncunified | com.dao.appsyncunified
+Conflicts: dev.px86.encore-lite
+Description: Experiment only: can the App Store deliver an iOS 18 app to iOS 15.4.1?
+ Minimal installer-bypass tweak based on Encore-Lite (GPL-3.0). It lets the
+ store send, and installd accept, apps that require a newer iOS. It does NOT
+ adapt those apps; they will very likely crash on launch. Install, test one
+ download, then uninstall. Log: /private/var/tmp/encore15-exp.log

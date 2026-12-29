@@ -1,0 +1,11 @@
+#!@ROOT@/bin/sh
+# Experiment 1 is for iOS 15 only (Darwin 21). Refuse anything else, whatever
+# Sileo's firmware check said. Tested target: iOS 15.4.1, Dopamine rootless.
+PATH="@ROOT@/usr/bin:@ROOT@/bin:@ROOT@/usr/sbin:@ROOT@/sbin:$PATH"
+release=$(uname -r) || release=
+case "$release" in
+21.*) exit 0 ;;
+"") echo "Encore iOS 15 experiment needs iOS 15. Could not determine the kernel version." >&2 ;;
+*) echo "Encore iOS 15 experiment needs iOS 15 (Darwin 21). Detected Darwin $release." >&2 ;;
+esac
+exit 1
