@@ -1,0 +1,21 @@
+name: chatgpt-probe
+on: workflow_dispatch
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-15-intel, macos-26-intel, xcode-27]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build probe
+        run: |
+          which ldid || (curl -fsSL -o /tmp/ldid https://github.com/ProcursusTeam/ldid/releases/download/v2.1.5-procursus7/ldid_macosx_x86_64 && chmod +x /tmp/ldid && sudo cp /tmp/ldid /usr/local/bin/ldid) || true
+          python3 tweak/ios15-experiment2/build_exp2.py
+          find build -name '*.deb' -exec cp {} exp.deb \;
+          ls -l exp.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: chatgpt-probe-${{ matrix.os }}
+          path: exp.deb
