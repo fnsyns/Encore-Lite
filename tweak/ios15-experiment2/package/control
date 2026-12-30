@@ -1,14 +1,14 @@
-Package: dev.fnsyns.encore-lite-ios15-exp2
-Name: Encore Lite iOS 15 Experiment 2+3
-Version: 0.2.1
+Package: dev.fnsyns.encore-lite-ios15-chatgpt
+Name: Encore Lite iOS 15 ChatGPT Compatibility Probe
+Version: 0.2.2
 Architecture: iphoneos-arm64
 Section: Tweaks
 Maintainer: fnsyns
 Depends: firmware (>= 15.0), firmware (<< 16.0)
 Conflicts: dev.px86.encore-lite
-Description: Experiment only: can iOS 15 decrypt an iOS 18 app, and what symbols does it miss?
- Installs a probe that runs once in the background: it copies the installed
- Muse app, decrypts the copy on-device, and lists which imported symbols
+Description: Experiment only: collect ChatGPT iOS 15 compatibility data.
+ Installs a probe that the user runs explicitly: it copies the installed
+ ChatGPT app, decrypts the copy on-device, and lists which imported symbols
  this iOS 15 device does not provide. Text logs only:
  /private/var/tmp/encore15-exp2.log and /private/var/tmp/encore15-symbols.txt
  The installed app is not modified. Uninstall deletes the decrypted copy.
