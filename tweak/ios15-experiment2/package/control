@@ -5,7 +5,6 @@ Architecture: iphoneos-arm64
 Section: Tweaks
 Maintainer: fnsyns
 Depends: firmware (>= 15.0), firmware (<< 16.0)
-Conflicts: dev.px86.encore-lite
 Description: Experiment only: collect ChatGPT iOS 15 compatibility data.
  Installs a probe that the user runs explicitly: it copies the installed
  ChatGPT app, decrypts the copy on-device, and lists which imported symbols

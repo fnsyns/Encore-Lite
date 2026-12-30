@@ -1,7 +1,7 @@
 // Experiment 2+3 probe for iOS 15: FairPlay decryption + missing-symbol inventory.
 //
-// Runs once, as root, detached from the package postinst. It:
-//   1. finds the installed target app (default com.facebook.hatch) under
+// Runs once, as root, only after explicit user invocation. It:
+//   1. finds the installed target app (bundle ID from argv[1]) under
 //      /var/containers/Bundle/Application,
 //   2. inventories its Mach-O files and their LC_ENCRYPTION_INFO_64 cryptid,
 //   3. runs the vendored ipadecrypt helper (built from
@@ -650,7 +650,7 @@ static void symbols_cb(const char *path, const char *rel, void *ctx) {
 // ---------- main ----------
 
 int main(int argc, char **argv) {
-    const char *bundle_id = argc > 1 ? argv[1] : "com.facebook.hatch";
+    const char *bundle_id = argc > 1 ? argv[1] : "com.openai.chatgpt";
     g_log = fopen(LOG_PATH, "a");
     if (!g_log) return 1;
     setvbuf(g_log, NULL, _IOLBF, 0);

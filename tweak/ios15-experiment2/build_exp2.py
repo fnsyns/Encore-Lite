@@ -7,7 +7,7 @@ Xcode's command line tools and ldid:
 
     python3 tweak/ios15-experiment2/build_exp2.py
 
-Output: build/ios15-exp2/dev.fnsyns.encore-lite-ios15-exp2_0.2.1_iphoneos-arm64.deb
+Output: build/ios15-exp2/dev.fnsyns.encore-lite-ios15-chatgpt_0.2.2_iphoneos-arm64.deb
 
 Contents (all under /var/jb):
   usr/libexec/encore15/decrypt   vendored ipadecrypt helper, rebuilt from
@@ -70,7 +70,7 @@ def compile_tools():
     sources = sorted(HELPER_SRC.glob('*.c'))
     if not sources:
         sys.exit('no helper sources in %s' % HELPER_SRC)
-    run(*common, '-DHELPER_VERSION="ipadecrypt-helper ios15-exp2"',
+    run(*common, '-DHELPER_VERSION="ipadecrypt-helper ios15-chatgpt"',
         *sources, '-lz', '-o', decrypt)
     run('strip', '-x', decrypt)
     # The helper's own entitlements: task_for_pid, debugger, platform app,
@@ -107,7 +107,7 @@ def archive(files):
 
 def package(decrypt, probe):
     prefix = ROOTLESS.lstrip('/') + '/'
-    doc = prefix + 'usr/share/doc/encore-lite-ios15-exp2/'
+    doc = prefix + 'usr/share/doc/encore-lite-ios15-chatgpt/'
     files = {
         prefix + LIBEXEC + 'decrypt': (decrypt.read_bytes(), 0o755),
         prefix + LIBEXEC + 'probe': (probe.read_bytes(), 0o755),

@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/utsname.h>
 #include <unistd.h>
 
 // Diagnostic: /private/var/tmp/encore-log-observation also records how each refresh went.
@@ -56,6 +57,20 @@ static uint32_t pendingBodies[256];
 static unsigned pendingBodyCount;
 static const void *(*outputValue)(const void *);
 
+// The Graph/Weak ABI used below was verified against iOS 16.  iOS 15 uses a
+// different private AttributeGraph layout; installing this hook there can
+// turn a stale weak handle into an EXC_BAD_ACCESS in SwiftUI's AnyView storage.
+// Fail closed on Darwin 21 instead of guessing at that ABI.  This leaves the
+// app's native SwiftUI graph untouched until a real iOS 15 port exists.
+static _Bool encoreGraphSupportedOnHost(void) {
+    struct utsname u;
+    if (uname(&u) != 0) return 0;
+    unsigned major = 0;
+    for (const char *p = u.release; *p >= '0' && *p <= '9'; p++)
+        major = major * 10 + (unsigned)(*p - '0');
+    return major >= 22; // iOS 16 = Darwin 22
+}
+
 static const void *outputValueOnce(const void *type) {
     if (__builtin_expect(pendingBodyCount != 0, 0) && pthread_main_np()) {
         uint32_t attr = current();
@@ -84,6 +99,7 @@ static void runBodyOnce(uint32_t attr) {
 }
 
 static void loadGraph(void) {
+    if (!encoreGraphSupportedOnHost()) return;
     CFTypeRef (*makeGraph)(void) = dlsym(RTLD_DEFAULT, "AGGraphCreate");
     if (!makeGraph) return;
     CFTypeRef bootstrap = makeGraph();
