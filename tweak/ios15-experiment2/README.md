@@ -1,8 +1,13 @@
-# Encore Lite iOS 15 Experiment 2+3 (in-package readme)
+# Encore Lite iOS 15 ChatGPT compatibility probe (in-package readme)
 
-Experiment only. On install, a background probe runs once:
+Experiment only. The package does not run automatically. After reviewing the
+permissions and data flow, explicitly run as root:
 
-1. Finds the installed Muse app (`com.facebook.hatch`).
+    /var/jb/usr/libexec/encore15/probe com.openai.chatgpt
+
+The probe then:
+
+1. Finds the installed ChatGPT app (`com.openai.chatgpt`).
 2. Copies it to `/private/var/tmp/encore15-work` and decrypts the copy
    on-device with the vendored ipadecrypt helper (MIT, see
    `ipadecrypt-LICENSE` / `ipadecrypt-NOTICE.md`). The installed app is
@@ -17,4 +22,10 @@ Send back these two text files only:
 - `/private/var/tmp/encore15-symbols.txt`
 
 Do not share the decrypted copy. Uninstalling this package deletes it.
+This is a diagnostic supplement, not a crash fix: it does not modify or
+inject into ChatGPT. It is intended to collect the missing-symbol inventory
+needed to implement a real iOS 15 shim for the `AnyViewStorage`/
+`AttributeGraph` crash. The helper has elevated entitlements and may briefly
+launch a temporary copy of the app; only share the two text logs.
+
 GPL-3.0 (see `LICENSE`); based on Encore-Lite's iOS 16/17 work.
