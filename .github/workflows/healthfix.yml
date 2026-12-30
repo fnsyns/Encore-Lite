@@ -18,8 +18,7 @@ jobs:
               -framework Foundation healthfix/fix.m -o HealthFix-$arch.dylib
           done
           lipo -create HealthFix-arm64.dylib HealthFix-arm64e.dylib -output HealthFix.dylib
-          brew install ldid-procursus || brew install ldid || true
-          ldid -S HealthFix.dylib || true
+          which ldid && ldid -S HealthFix.dylib || echo no-ldid
           mkdir -p pkg/DEBIAN pkg/var/jb/Library/MobileSubstrate/DynamicLibraries
           cp HealthFix.dylib pkg/var/jb/Library/MobileSubstrate/DynamicLibraries/
           printf '{ Filter = { Bundles = ( "com.facebook.hatch" ); }; }\n' > pkg/var/jb/Library/MobileSubstrate/DynamicLibraries/HealthFix.plist
@@ -33,7 +32,7 @@ jobs:
           Maintainer: fnsyns
           Section: Tweaks
           CTL
-          dpkg-deb -b -Zgzip pkg exp.deb || (brew install dpkg && dpkg-deb -b -Zgzip pkg exp.deb)
+          python3 healthfix/make_deb.py
           ls -l exp.deb
       - uses: actions/upload-artifact@v4
         with:
