@@ -1,0 +1,41 @@
+name: healthfix
+on: workflow_dispatch
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, macos-15, macos-15-intel, macos-26-intel, xcode-27]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          for arch in arm64 arm64e; do
+            clang -arch $arch -isysroot "$SDK" -miphoneos-version-min=15.0 -fobjc-arc -dynamiclib \
+              -install_name /var/jb/Library/MobileSubstrate/DynamicLibraries/HealthFix.dylib \
+              -framework Foundation healthfix/fix.m -o HealthFix-$arch.dylib
+          done
+          lipo -create HealthFix-arm64.dylib HealthFix-arm64e.dylib -output HealthFix.dylib
+          brew install ldid-procursus || brew install ldid || true
+          ldid -S HealthFix.dylib || true
+          mkdir -p pkg/DEBIAN pkg/var/jb/Library/MobileSubstrate/DynamicLibraries
+          cp HealthFix.dylib pkg/var/jb/Library/MobileSubstrate/DynamicLibraries/
+          printf '{ Filter = { Bundles = ( "com.facebook.hatch" ); }; }\n' > pkg/var/jb/Library/MobileSubstrate/DynamicLibraries/HealthFix.plist
+          cat > pkg/DEBIAN/control <<'CTL'
+          Package: dev.fnsyns.healthfix
+          Name: HealthFix for Muse
+          Version: 0.2.0
+          Architecture: iphoneos-arm64
+          Depends: ellekit
+          Description: Stops iOS 15 HealthKit from crashing Muse on unknown HKUnit strings.
+          Maintainer: fnsyns
+          Section: Tweaks
+          CTL
+          dpkg-deb -b -Zgzip pkg exp.deb || (brew install dpkg && dpkg-deb -b -Zgzip pkg exp.deb)
+          ls -l exp.deb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: healthfix-${{ matrix.os }}
+          path: exp.deb
