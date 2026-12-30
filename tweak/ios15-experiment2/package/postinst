@@ -1,17 +1,13 @@
 #!@ROOT@/bin/sh
-# Run the probe once, detached: decryption can take minutes and may briefly
-# launch the target app, so it must not block Sileo's install queue. The
-# probe writes /private/var/tmp/encore15-exp2.log and
-# /private/var/tmp/encore15-symbols.txt; a lock file prevents double runs.
+# This package is deliberately manual: the helper carries high privileges and
+# may briefly launch the target app while probing FairPlay. Do not run it from
+# a package-install hook. The user must explicitly start it after reviewing
+# the target bundle ID and the risks in the bundled README.
 PATH="@ROOT@/usr/bin:@ROOT@/bin:@ROOT@/usr/sbin:@ROOT@/sbin:$PATH"
 [ "$1" = configure ] || [ "$1" = triggered ] || exit 0
-# Kill any previous probe still hung (0.2.0 stall) so it cannot write
-# the log/symbols files concurrently with the new run.
-pkill -9 -f 'libexec/encore15/probe' 2>/dev/null || killall -9 probe 2>/dev/null || true
-sleep 1
-rm -f /private/var/tmp/encore15-exp2.lock
-nohup @ROOT@/usr/libexec/encore15/probe >/dev/null 2>&1 &
-echo "Encore experiment 2+3 probe started in background."
-echo "Wait a few minutes, then send /private/var/tmp/encore15-exp2.log"
-echo "and /private/var/tmp/encore15-symbols.txt back as text files."
+echo "Installed diagnostic only; it did not run automatically."
+echo "After reviewing the README, explicitly run:"
+echo "  @ROOT@/usr/libexec/encore15/probe com.openai.chatgpt"
+echo "The probe writes /private/var/tmp/encore15-exp2.log and"
+echo "/private/var/tmp/encore15-symbols.txt."
 exit 0
